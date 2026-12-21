@@ -33,38 +33,41 @@ differs, treat the add-on as needing an update.
    `/Volumes/...` path). Any string is allowed; do not validate it as a local
    path.
 2. FL EDIT checks Resolve is up and the project is open (its own gateway), then
-   spawns the one-shot worker:
+   arms the path with the NON-blocking command, which returns at once:
 
-       fl_pathmap.exe run "<old path>" --json       (default 180 s hard cap)
+       fl_pathmap.exe arm "<old path>" --json
+       -> {"ok":true,"armed":true,"path":"<old path>","attached":1,"already":0}
 
-   This loads the helper into Resolve, arms the path, and BLOCKS until one folder
-   dialog is swapped or it times out. It prints one JSON line and exits. The
-   helper then unloads itself from Resolve. The exe is never left running. The
-   timeout is a HARD 3-minute cap enforced by the exe itself; a larger --timeout
-   is clamped.
-3. While `run` is blocking, FL EDIT shows the guide: "In Resolve open Project
-   Settings > Path Mapping (Project Media Locations), click Add, and pick ANY
-   folder that exists. It will be stored as <old path>."
-4. Read the exit / JSON:
-   - `{"ok":true,"served":true,"path":"<old path>"}`  exit 0  -> stored. Tell the
-     user to set their own Local Path with Browse and Save, then re-scan media.
-   - `{"ok":true,"served":false,"timeout":true}`  exit 6  -> nothing changed.
+   Errors (exit non-zero), handle each before showing the guide:
    - `{"ok":false,"error":"resolve not running"}`  exit 3
-   - `{"ok":false,"error":"attach failed"}`  exit 5
-   - `{"ok":false,"error":"core dll not found"}`  exit 2
-One `run` maps one path. For several old prefixes, repeat the flow per path.
+   - `{"ok":false,"error":"core dll not found"}`   exit 2  (add-on not installed)
+   - `{"ok":false,"error":"attach failed"}`        exit 5
+3. FL EDIT shows a short guide (no countdown, minimal copy): do the Add + pick any
+   folder in Resolve, set your own Local Path, Save — then click a **Done** button
+   in FL EDIT. The exe has already exited; the helper sits dormant in Resolve.
+4. The user drives it with Done, not auto-detection:
+   - User clicks **Done** -> FL EDIT runs `fl_pathmap.exe cancel --json` (unloads
+     the helper), returns to the Media module start page, and re-scans media. The
+     re-scan is the confirmation (clips come online if the map took).
+   - If the user does NOT click Done within 3 minutes -> FL EDIT silently runs
+     `cancel` and returns to the Media start page. No countdown is shown.
+One `arm` maps one path. For several old prefixes, repeat the flow per path.
+
+(`run "<path>"` is a blocking CLI convenience that waits for the swap itself and
+is NOT used by the UI; FL EDIT uses `arm` + `cancel`.)
 
 ## Lifecycle safeguards the front end MUST enforce
 
-The exe must never be alive while the user is not actively in the cloud remap UI.
-FL EDIT owns the spawned `run` process (keep its handle) and ends it on every
-exit path by: terminating the process if still alive, AND calling
-`fl_pathmap.exe cancel --json` (so the helper unloads at once). Do this when:
+The helper must never sit loaded in Resolve while the user is not actively in the
+cloud remap UI. With the `arm` command the exe already exits immediately; what
+remains is the dormant helper inside Resolve, which FL EDIT ends by calling
+`fl_pathmap.exe cancel --json` (so the helper unloads at once). Call `cancel`
+when:
 
-1. The user backs out of the path-map submenu.
-2. The user switches to a different module (or the media module leaves the cloud
+1. The user clicks Done, or the 3-minute silent timeout fires.
+2. The user backs out of the path-map view.
+3. The user switches to a different module (or the media module leaves the cloud
    remap view for any reason).
-3. The `run` call returns served, timeout, or any error.
 4. (Belt and suspenders) on FL EDIT startup, call `cancel` once to clear any
    stale state left by a previous crash; optionally call `status` first.
 

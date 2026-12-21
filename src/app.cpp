@@ -3,6 +3,13 @@
 // One-shot worker: FL EDIT runs it to do a single job, and it exits again.
 // It never stays running in the background.
 //
+//   fl_pathmap.exe arm "<path>" [--json]
+//        Loads the helper into every running DaVinci Resolve and arms <path>,
+//        then returns AT ONCE (does not block). This is what FL EDIT uses: the
+//        UI then lets the user do the folder-pick in Resolve and click Done,
+//        which calls `cancel`. The helper stays dormant in Resolve until the
+//        swap fires, a cancel arrives, or it self-expires.
+//
 //   fl_pathmap.exe run "<path>" [--timeout N] [--json]
 //        Clears state, arms <path>, loads the helper into every running
 //        DaVinci Resolve, and BLOCKS until the next folder dialog swaps its
@@ -195,8 +202,12 @@ static int CmdCancel(bool json)
     return 0;
 }
 
-static int CmdRun(const std::wstring& path, int timeoutSec, bool json)
+// Shared preflight: check the core library + Resolve, clear stale state, write
+// the armed path, and load the helper into every Resolve. Prints an error and
+// returns a non-zero exit code on failure; on success returns 0 and the counts.
+static int Prepare(const std::wstring& path, bool json, int& attached, int& already)
 {
+    attached = already = 0;
     std::wstring dll = ExeDir() + L"\\" + CORE_DLL;
     if (!FileExists(dll)) {
         if (json) wprintf(L"{\"ok\":false,\"error\":\"core dll not found\"}\n");
@@ -209,7 +220,6 @@ static int CmdRun(const std::wstring& path, int timeoutSec, bool json)
         else      wprintf(L"DaVinci Resolve is not running. Open your project first.\n");
         return 3;
     }
-
     CreateDirectoryW(StateDir().c_str(), nullptr);
     DeleteFileW(UnloadFlag().c_str());             // clear a stale cancel
     DeleteFileW(ResultFile().c_str());             // clear an old result
@@ -218,15 +228,34 @@ static int CmdRun(const std::wstring& path, int timeoutSec, bool json)
         else      wprintf(L"Could not write the target file.\n");
         return 4;
     }
-
-    int attached = 0, already = 0, failed = 0;
-    for (DWORD pid : pids) { bool a; int rc = AttachOne(pid, dll, a); if (rc == 0) (a ? already : attached)++; else failed++; }
+    for (DWORD pid : pids) { bool a; if (AttachOne(pid, dll, a) == 0) (a ? already : attached)++; }
     if (attached + already == 0) {
         DeleteFileW(TargetFile().c_str());
         if (json) wprintf(L"{\"ok\":false,\"error\":\"attach failed\"}\n");
         else      wprintf(L"Could not load the helper into Resolve.\n");
         return 5;
     }
+    return 0;
+}
+
+// Non-blocking: load the helper and arm the path, then return at once. The UI
+// then lets the user do the map and click Done (which calls `cancel`). This is
+// what FL EDIT uses; the helper self-expires if no one cancels.
+static int CmdArm(const std::wstring& path, bool json)
+{
+    int attached, already, rc = Prepare(path, json, attached, already);
+    if (rc) return rc;
+    if (json) wprintf(L"{\"ok\":true,\"armed\":true,\"path\":\"%ls\",\"attached\":%d,\"already\":%d}\n",
+                      JsonEsc(path).c_str(), attached, already);
+    else      wprintf(L"Armed: %ls\nIn Resolve: Project Settings > Path Mapping > Add, pick ANY folder.\n", path.c_str());
+    return 0;
+}
+
+// Blocking convenience (CLI / manual): arm, then wait for the swap or timeout.
+static int CmdRun(const std::wstring& path, int timeoutSec, bool json)
+{
+    int attached, already, rc = Prepare(path, json, attached, already);
+    if (rc) return rc;
 
     if (!json) {
         wprintf(L"Armed: %ls\n", path.c_str());
@@ -257,8 +286,9 @@ static int CmdRun(const std::wstring& path, int timeoutSec, bool json)
 static int Usage()
 {
     wprintf(L"Resolve PathMap Helper %ls\n\n"
-            L"  fl_pathmap.exe run \"<path>\" [--timeout N] [--json]\n"
-            L"  fl_pathmap.exe cancel [--json]\n"
+            L"  fl_pathmap.exe arm \"<path>\" [--json]      load helper + arm, return at once\n"
+            L"  fl_pathmap.exe cancel [--json]            disarm + unload the helper\n"
+            L"  fl_pathmap.exe run \"<path>\" [--timeout N] [--json]   arm, then block for the swap\n"
             L"  fl_pathmap.exe status [--json]\n"
             L"  fl_pathmap.exe version [--json]\n\n"
             L"  fl_pathmap.exe \"<path>\"   shorthand for run\n", TOOL_VER);
@@ -281,6 +311,7 @@ int wmain(int argc, wchar_t** argv)
     if (cmd == L"version")      { if (json) wprintf(L"{\"ok\":true,\"version\":\"%ls\",\"protocol\":%d}\n", TOOL_VER, PROTOCOL); else wprintf(L"%ls (protocol %d)\n", TOOL_VER, PROTOCOL); return 0; }
     if (cmd == L"status")       return CmdStatus(json);
     if (cmd == L"cancel" || cmd == L"disarm" || cmd == L"--disarm") return CmdCancel(json);
+    if (cmd == L"arm")          { if (pos.size() < 2) return Usage(); return CmdArm(pos[1], json); }
 
     if (timeoutSec < 10) timeoutSec = 10;
     if (timeoutSec > TIMEOUT_MAX) timeoutSec = TIMEOUT_MAX;   // enforce the hard 3-min cap
