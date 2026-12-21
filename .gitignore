@@ -1,0 +1,10 @@
+# build intermediates
+/build/
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+buildlog.txt
+
+# keep prebuilt binaries in /bin tracked so users can install without MSVC
